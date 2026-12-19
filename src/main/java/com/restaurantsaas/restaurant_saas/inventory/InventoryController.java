@@ -9,6 +9,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.Map;
 
 @RestController
+
 @RequestMapping("/api/inventory")
 public class InventoryController {
 
