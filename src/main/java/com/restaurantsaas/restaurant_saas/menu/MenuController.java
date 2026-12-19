@@ -11,9 +11,9 @@ import java.util.List;
 @RequestMapping("/api/menu")
 public class MenuController {
 
-    private final MenuItemRepository repo;
+    private final MenuItemJdbcClientRepository repo;
 
-    public MenuController(MenuItemRepository repo) {
+    public MenuController(MenuItemJdbcClientRepository repo) {
         this.repo = repo;
     }
 
