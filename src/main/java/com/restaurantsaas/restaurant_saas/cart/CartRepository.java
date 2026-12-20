@@ -1,0 +1,75 @@
+package com.restaurantsaas.restaurant_saas.cart;
+
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+import java.util.List;
+
+@Repository
+public class CartRepository {
+
+    private final JdbcClient jdbc;
+
+    public CartRepository(JdbcClient jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    public Long createCart(Long tenantId) {
+        return jdbc.sql("INSERT INTO carts (tenant_id) VALUES (:tenantId) RETURNING id")
+                .param("tenantId", tenantId)
+                .query(Long.class)
+                .single();
+    }
+
+    public boolean cartExists(Long tenantId, Long cartId) {
+        return jdbc.sql("SELECT count(*) FROM carts WHERE id = :cartId AND tenant_id = :tenantId")
+                .param("cartId", cartId)
+                .param("tenantId", tenantId)
+                .query(Integer.class)
+                .single() == 1;
+    }
+
+    // Adds the item or changes its quantity. Returns false if the item does not
+    // exist for this tenant or is marked unavailable.
+    public boolean setItem(Long tenantId, Long cartId, Long itemId, int quantity) {
+        int rows = jdbc.sql("""
+                INSERT INTO cart_items (tenant_id, cart_id, menu_item_id, quantity)
+                SELECT :tenantId, :cartId, m.id, :quantity
+                FROM menu_items m
+                WHERE m.id = :itemId AND m.tenant_id = :tenantId AND m.available = TRUE
+                ON CONFLICT (cart_id, menu_item_id)
+                DO UPDATE SET quantity = :quantity
+                """)
+                .param("tenantId", tenantId)
+                .param("cartId", cartId)
+                .param("itemId", itemId)
+                .param("quantity", quantity)
+                .update();
+        return rows == 1;
+    }
+
+    public boolean removeItem(Long tenantId, Long cartId, Long itemId) {
+        return jdbc.sql("""
+                DELETE FROM cart_items
+                WHERE tenant_id = :tenantId AND cart_id = :cartId AND menu_item_id = :itemId
+                """)
+                .param("tenantId", tenantId)
+                .param("cartId", cartId)
+                .param("itemId", itemId)
+                .update() == 1;
+    }
+
+    public List<CartLine> findLines(Long tenantId, Long cartId) {
+        return jdbc.sql("""
+                SELECT ci.menu_item_id, m.name, m.price, ci.quantity,
+                       (m.price * ci.quantity) AS line_total
+                FROM cart_items ci
+                JOIN menu_items m ON m.id = ci.menu_item_id AND m.tenant_id = ci.tenant_id
+                WHERE ci.tenant_id = :tenantId AND ci.cart_id = :cartId
+                ORDER BY m.name
+                """)
+                .param("tenantId", tenantId)
+                .param("cartId", cartId)
+                .query(CartLine.class)
+                .list();
+    }
+}
