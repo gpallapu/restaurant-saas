@@ -30,7 +30,6 @@ public class OrderService {
     }
     @Transactional
     public OrderView checkout(Long tenantId, Long cartId) {
-        System.out.println("CHECKOUT v2 with availability check");
         if (!carts.cartExists(tenantId, cartId)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Cart not found");
         }
