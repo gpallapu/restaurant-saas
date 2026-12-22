@@ -25,4 +25,12 @@ public class TenantFilter extends OncePerRequestFilter {
             TenantContext.clear();
         }
     }
+    @Override
+    protected boolean shouldNotFilter(HttpServletRequest request) {
+        String path = request.getRequestURI();
+       return path.startsWith("/swagger-ui")
+            || path.startsWith("/v3/api-docs")
+            || path.startsWith("/api/auth");
+
+    }
 }
