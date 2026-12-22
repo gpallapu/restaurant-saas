@@ -61,7 +61,7 @@ public class CartRepository {
     public List<CartLine> findLines(Long tenantId, Long cartId) {
         return jdbc.sql("""
                 SELECT ci.menu_item_id, m.name, m.price, ci.quantity,
-                       (m.price * ci.quantity) AS line_total
+                       (m.price * ci.quantity) AS line_total,m.available
                 FROM cart_items ci
                 JOIN menu_items m ON m.id = ci.menu_item_id AND m.tenant_id = ci.tenant_id
                 WHERE ci.tenant_id = :tenantId AND ci.cart_id = :cartId

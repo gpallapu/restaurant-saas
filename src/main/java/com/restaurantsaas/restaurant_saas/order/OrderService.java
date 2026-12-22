@@ -28,9 +28,9 @@ public class OrderService {
         this.carts = carts;
         this.inventory = inventory;
     }
-
     @Transactional
     public OrderView checkout(Long tenantId, Long cartId) {
+        System.out.println("CHECKOUT v2 with availability check");
         if (!carts.cartExists(tenantId, cartId)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Cart not found");
         }
@@ -38,6 +38,14 @@ public class OrderService {
         if (lines.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Cart is empty");
         }
+        List<String> unavailable = lines.stream()
+        .filter(line -> !line.available())
+        .map(CartLine::name)
+        .toList();
+        if (!unavailable.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "No longer available: " + String.join(", ", unavailable));
+}
         BigDecimal total = lines.stream()
                 .map(CartLine::lineTotal)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
