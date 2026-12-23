@@ -1,5 +1,5 @@
 package com.restaurantsaas.restaurant_saas.menu;
-
+import com.restaurantsaas.restaurant_saas.TestAuth;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -36,7 +36,7 @@ class MenuUpdateDeleteTest {
     }
 
     private long createItem(String name) throws Exception {
-        MvcResult r = mvc.perform(post("/api/menu").header("X-Tenant-ID", "1")
+        MvcResult r = mvc.perform(post("/api/menu").with(TestAuth.tenant(1))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"" + name + "\",\"description\":\"x\",\"price\":10.00}"))
                 .andExpect(status().isCreated()).andReturn();
@@ -46,7 +46,7 @@ class MenuUpdateDeleteTest {
     @Test
     void update_changes_the_item() throws Exception {
         long id = createItem("TEST-Original");
-        mvc.perform(put("/api/menu/" + id).header("X-Tenant-ID", "1")
+        mvc.perform(put("/api/menu/" + id).with(TestAuth.tenant(1))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"TEST-Renamed\",\"description\":\"new\",\"price\":12.50}"))
                 .andExpect(status().isOk())
@@ -57,7 +57,7 @@ class MenuUpdateDeleteTest {
     @Test
     void invalid_price_is_rejected() throws Exception {
         long id = createItem("TEST-Original");
-        mvc.perform(put("/api/menu/" + id).header("X-Tenant-ID", "1")
+        mvc.perform(put("/api/menu/" + id).with(TestAuth.tenant(1))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"TEST-Original\",\"description\":\"x\",\"price\":-1}"))
                 .andExpect(status().isBadRequest());
@@ -66,13 +66,13 @@ class MenuUpdateDeleteTest {
     @Test
     void other_tenant_cannot_update_or_delete() throws Exception {
         long id = createItem("TEST-Original");
-        mvc.perform(put("/api/menu/" + id).header("X-Tenant-ID", "2")
+        mvc.perform(put("/api/menu/" + id).with(TestAuth.tenant(2))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"TEST-Hacked\",\"description\":\"x\",\"price\":1.00}"))
                 .andExpect(status().isNotFound());
-        mvc.perform(delete("/api/menu/" + id).header("X-Tenant-ID", "2"))
+        mvc.perform(delete("/api/menu/" + id).with(TestAuth.tenant(2)))
                 .andExpect(status().isNotFound());
-        mvc.perform(get("/api/menu/" + id).header("X-Tenant-ID", "1"))
+        mvc.perform(get("/api/menu/" + id).with(TestAuth.tenant(1)))
                 .andExpect(jsonPath("$.name").value("TEST-Original"))
                 .andExpect(jsonPath("$.available").value(true));
     }
@@ -80,14 +80,14 @@ class MenuUpdateDeleteTest {
     @Test
     void delete_hides_the_item_but_keeps_it() throws Exception {
         long id = createItem("TEST-Soft");
-        mvc.perform(delete("/api/menu/" + id).header("X-Tenant-ID", "1"))
+        mvc.perform(delete("/api/menu/" + id).with(TestAuth.tenant(1)))
                 .andExpect(status().isNoContent());
 
-        mvc.perform(get("/api/menu").header("X-Tenant-ID", "1"))
+        mvc.perform(get("/api/menu").with(TestAuth.tenant(1)))
                 .andExpect(jsonPath("$[?(@.name=='TEST-Soft')]").isEmpty());
-        mvc.perform(get("/api/menu?includeUnavailable=true").header("X-Tenant-ID", "1"))
+        mvc.perform(get("/api/menu?includeUnavailable=true").with(TestAuth.tenant(1)))
                 .andExpect(jsonPath("$[?(@.name=='TEST-Soft')]").isNotEmpty());
-        mvc.perform(get("/api/menu/" + id).header("X-Tenant-ID", "1"))
+        mvc.perform(get("/api/menu/" + id).with(TestAuth.tenant(1)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.available").value(false));
     }
@@ -95,16 +95,16 @@ class MenuUpdateDeleteTest {
     @Test
     void deleted_item_cannot_be_added_to_a_cart() throws Exception {
         long id = createItem("TEST-Soft");
-        mvc.perform(delete("/api/menu/" + id).header("X-Tenant-ID", "1"))
+        mvc.perform(delete("/api/menu/" + id).with(TestAuth.tenant(1)))
                 .andExpect(status().isNoContent());
 
-        MvcResult cart = mvc.perform(post("/api/carts").header("X-Tenant-ID", "1"))
+        MvcResult cart = mvc.perform(post("/api/carts").with(TestAuth.tenant(1)))
                 .andExpect(status().isCreated()).andReturn();
         long cartId = ((Number) JsonPath.read(
                 cart.getResponse().getContentAsString(), "$.cartId")).longValue();
         cartIds.add(cartId);
 
-        mvc.perform(put("/api/carts/" + cartId + "/items/" + id).header("X-Tenant-ID", "1")
+        mvc.perform(put("/api/carts/" + cartId + "/items/" + id).with(TestAuth.tenant(1))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"quantity\":1}"))
                 .andExpect(status().isNotFound());
@@ -113,11 +113,11 @@ class MenuUpdateDeleteTest {
     @Test
     void restore_brings_the_item_back() throws Exception {
         long id = createItem("TEST-Soft");
-        mvc.perform(delete("/api/menu/" + id).header("X-Tenant-ID", "1"));
-        mvc.perform(post("/api/menu/" + id + "/restore").header("X-Tenant-ID", "1"))
+        mvc.perform(delete("/api/menu/" + id).with(TestAuth.tenant(1)));
+        mvc.perform(post("/api/menu/" + id + "/restore").with(TestAuth.tenant(1)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.available").value(true));
-        mvc.perform(get("/api/menu").header("X-Tenant-ID", "1"))
+        mvc.perform(get("/api/menu").with(TestAuth.tenant(1)))
                 .andExpect(jsonPath("$[?(@.name=='TEST-Soft')]").isNotEmpty());
     }
 }

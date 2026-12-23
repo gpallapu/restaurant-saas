@@ -6,16 +6,39 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
+import java.util.Optional;
 
 @Service
 public class AuthService {
 
     private final AuthRepository repo;
     private final PasswordEncoder encoder;
+    private final TokenService tokens;
+    private final String dummyHash;
 
-    public AuthService(AuthRepository repo, PasswordEncoder encoder) {
+    public AuthService(AuthRepository repo, PasswordEncoder encoder, TokenService tokens) {
         this.repo = repo;
         this.encoder = encoder;
+        this.tokens = tokens;
+        this.dummyHash = encoder.encode("not-a-real-password");
+    }
+
+    public LoginResponse login(LoginRequest req) {
+        String slug = req.tenantSlug().trim().toLowerCase();
+        String email = req.email().trim().toLowerCase();
+        Optional<LoginUser> found = repo.findUserForLogin(slug, email);
+
+        // Always run one BCrypt check, so "unknown user" and "wrong password"
+        // take about the same time and cannot be told apart
+        String hashToCheck = found.map(LoginUser::passwordHash).orElse(dummyHash);
+        boolean passwordOk = encoder.matches(req.password(), hashToCheck);
+
+        if (found.isEmpty() || !passwordOk) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid credentials");
+        }
+        LoginUser user = found.get();
+        return new LoginResponse(tokens.issue(user), "Bearer", tokens.expirySeconds(),
+                user.tenantId(), user.role());
     }
 
     // Tenant and first admin are created together: both succeed or neither does

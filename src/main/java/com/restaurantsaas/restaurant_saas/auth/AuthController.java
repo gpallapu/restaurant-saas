@@ -13,7 +13,10 @@ public class AuthController {
     public AuthController(AuthService service) {
         this.service = service;
     }
-
+    @PostMapping("/login")
+    public LoginResponse login(@Valid @RequestBody LoginRequest req) {
+        return service.login(req);
+    }
     @PostMapping("/register-restaurant")
     @ResponseStatus(HttpStatus.CREATED)
     public RegistrationResponse registerRestaurant(@Valid @RequestBody RegisterRestaurantRequest req) {

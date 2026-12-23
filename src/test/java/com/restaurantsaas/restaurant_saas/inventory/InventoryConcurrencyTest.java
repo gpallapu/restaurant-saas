@@ -1,5 +1,5 @@
 package com.restaurantsaas.restaurant_saas.inventory;
-
+import com.restaurantsaas.restaurant_saas.TestAuth;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -43,7 +43,7 @@ class InventoryConcurrencyTest {
     void parallel_reservations_never_oversell() throws Exception {
         // 1. create a test dish for tenant 1
         MvcResult created = mvc.perform(post("/api/menu")
-                        .header("X-Tenant-ID", "1")
+                        .with(TestAuth.tenant(1))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"TEST-Last Portions\",\"description\":\"x\",\"price\":10.00}"))
                 .andExpect(status().isCreated())
@@ -53,7 +53,7 @@ class InventoryConcurrencyTest {
 
         // 2. stock of exactly 5
         mvc.perform(put("/api/inventory/" + itemId)
-                        .header("X-Tenant-ID", "1")
+                        .with(TestAuth.tenant(1))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"quantity\":5}"))
                 .andExpect(status().isOk());
@@ -65,7 +65,7 @@ class InventoryConcurrencyTest {
         for (int i = 0; i < attempts; i++) {
             futures.add(pool.submit(() -> mvc.perform(
                             post("/api/inventory/" + itemId + "/reserve")
-                                    .header("X-Tenant-ID", "1")
+                                    .with(TestAuth.tenant(1))
                                     .contentType(MediaType.APPLICATION_JSON)
                                     .content("{\"quantity\":1}"))
                     .andReturn().getResponse().getStatus()));

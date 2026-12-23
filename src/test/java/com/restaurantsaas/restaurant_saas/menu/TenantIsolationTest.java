@@ -1,6 +1,8 @@
 package com.restaurantsaas.restaurant_saas.menu;
 
 import com.jayway.jsonpath.JsonPath;
+import com.restaurantsaas.restaurant_saas.TestAuth;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -32,7 +34,7 @@ class TenantIsolationTest {
         String body = """
                 {"name":"TEST-Isolation Dish","description":"x","price":10.00}""";
         MvcResult result = mvc.perform(post("/api/menu")
-                        .header("X-Tenant-ID", "1")
+                        .with(TestAuth.tenant(1))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body))
                 .andExpect(status().isCreated())
@@ -44,7 +46,7 @@ class TenantIsolationTest {
     @Test
     void owner_tenant_sees_its_own_item() throws Exception {
         createItemAsTenant1();
-        mvc.perform(get("/api/menu").header("X-Tenant-ID", "1"))
+        mvc.perform(get("/api/menu").with(TestAuth.tenant(1)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[?(@.name=='TEST-Isolation Dish')]").isNotEmpty());
     }
@@ -52,7 +54,7 @@ class TenantIsolationTest {
     @Test
     void other_tenant_cannot_list_the_item() throws Exception {
         createItemAsTenant1();
-        mvc.perform(get("/api/menu").header("X-Tenant-ID", "2"))
+        mvc.perform(get("/api/menu").with(TestAuth.tenant(2)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[?(@.name=='TEST-Isolation Dish')]").isEmpty());
     }
@@ -60,13 +62,12 @@ class TenantIsolationTest {
     @Test
     void other_tenant_gets_404_when_asking_by_id() throws Exception {
         long id = createItemAsTenant1();
-        mvc.perform(get("/api/menu/" + id).header("X-Tenant-ID", "2"))
+        mvc.perform(get("/api/menu/" + id).with(TestAuth.tenant(2)))
                 .andExpect(status().isNotFound());
     }
 
     @Test
-    void request_without_tenant_header_is_rejected() throws Exception {
-        mvc.perform(get("/api/menu"))
-                .andExpect(status().isBadRequest());
+    void request_without_a_token_is_rejected() throws Exception {
+         mvc.perform(get("/api/menu")).andExpect(status().isUnauthorized());
     }
 }

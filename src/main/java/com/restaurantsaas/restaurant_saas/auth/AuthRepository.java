@@ -47,4 +47,15 @@ public class AuthRepository {
                 .param("hash", passwordHash).param("role", role)
                 .query(Long.class).single();
     }
+    public Optional<LoginUser> findUserForLogin(String slug, String email) {
+    return jdbc.sql("""
+            SELECT u.id, u.tenant_id, u.email, u.password_hash, u.role
+            FROM users u JOIN tenants t ON t.id = u.tenant_id
+            WHERE t.slug = :slug AND lower(u.email) = :email
+            """)
+            .param("slug", slug)
+            .param("email", email)
+            .query(LoginUser.class)
+            .optional();
+    }
 }

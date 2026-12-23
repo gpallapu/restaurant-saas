@@ -1,5 +1,5 @@
 package com.restaurantsaas.restaurant_saas.order;
-
+import com.restaurantsaas.restaurant_saas.TestAuth;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -50,13 +50,13 @@ class OrderCheckoutTest {
     }
 
     private long createItem(String name, String price, int stock) throws Exception {
-        MvcResult r = mvc.perform(post("/api/menu").header("X-Tenant-ID", "1")
+        MvcResult r = mvc.perform(post("/api/menu").with(TestAuth.tenant(1))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"" + name + "\",\"description\":\"x\",\"price\":" + price + "}"))
                 .andExpect(status().isCreated()).andReturn();
         long id = idFrom(r, "$.id");
         itemIds.add(id);
-        mvc.perform(put("/api/inventory/" + id).header("X-Tenant-ID", "1")
+        mvc.perform(put("/api/inventory/" + id).with(TestAuth.tenant(1))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"quantity\":" + stock + "}"))
                 .andExpect(status().isOk());
@@ -64,12 +64,12 @@ class OrderCheckoutTest {
     }
 
     private long cartWith(long[]... lines) throws Exception {
-        MvcResult r = mvc.perform(post("/api/carts").header("X-Tenant-ID", "1"))
+        MvcResult r = mvc.perform(post("/api/carts").with(TestAuth.tenant(1)))
                 .andExpect(status().isCreated()).andReturn();
         long cartId = idFrom(r, "$.cartId");
         cartIds.add(cartId);
         for (long[] line : lines) {
-            mvc.perform(put("/api/carts/" + cartId + "/items/" + line[0]).header("X-Tenant-ID", "1")
+            mvc.perform(put("/api/carts/" + cartId + "/items/" + line[0]).with(TestAuth.tenant(1))
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"quantity\":" + line[1] + "}"))
                     .andExpect(status().isOk());
@@ -78,7 +78,7 @@ class OrderCheckoutTest {
     }
 
     private long checkoutOk(long cartId) throws Exception {
-        MvcResult r = mvc.perform(post("/api/carts/" + cartId + "/checkout").header("X-Tenant-ID", "1"))
+        MvcResult r = mvc.perform(post("/api/carts/" + cartId + "/checkout").with(TestAuth.tenant(1)))
                 .andExpect(status().isCreated()).andReturn();
         long orderId = idFrom(r, "$.orderId");
         orderIds.add(orderId);
@@ -95,7 +95,7 @@ class OrderCheckoutTest {
         long a = createItem("TEST-A", "10.00", 10);
         long cart = cartWith(new long[]{a, 3});
 
-        MvcResult r = mvc.perform(post("/api/carts/" + cart + "/checkout").header("X-Tenant-ID", "1"))
+        MvcResult r = mvc.perform(post("/api/carts/" + cart + "/checkout").with(TestAuth.tenant(1)))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.status").value("PENDING"))
                 .andExpect(jsonPath("$.total").value(30.0))
@@ -112,7 +112,7 @@ class OrderCheckoutTest {
         long b = createItem("TEST-B", "5.00", 1);
         long cart = cartWith(new long[]{a, 2}, new long[]{b, 5});
 
-        mvc.perform(post("/api/carts/" + cart + "/checkout").header("X-Tenant-ID", "1"))
+        mvc.perform(post("/api/carts/" + cart + "/checkout").with(TestAuth.tenant(1)))
                 .andExpect(status().isConflict());
 
         // A was reserved before B failed; the rollback must have restored it
@@ -129,12 +129,12 @@ class OrderCheckoutTest {
         long order = checkoutOk(cartWith(new long[]{a, 4}));
         assertEquals(6, stock(a));
 
-        mvc.perform(post("/api/orders/" + order + "/cancel").header("X-Tenant-ID", "1"))
+        mvc.perform(post("/api/orders/" + order + "/cancel").with(TestAuth.tenant(1)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("CANCELLED"));
         assertEquals(10, stock(a));
 
-        mvc.perform(post("/api/orders/" + order + "/cancel").header("X-Tenant-ID", "1"))
+        mvc.perform(post("/api/orders/" + order + "/cancel").with(TestAuth.tenant(1)))
                 .andExpect(status().isConflict());
         assertEquals(10, stock(a));
     }
@@ -144,9 +144,9 @@ class OrderCheckoutTest {
         long a = createItem("TEST-A", "10.00", 10);
         long order = checkoutOk(cartWith(new long[]{a, 2}));
 
-        mvc.perform(get("/api/orders/" + order).header("X-Tenant-ID", "2"))
+        mvc.perform(get("/api/orders/" + order).with(TestAuth.tenant(2)))
                 .andExpect(status().isNotFound());
-        mvc.perform(post("/api/orders/" + order + "/cancel").header("X-Tenant-ID", "2"))
+        mvc.perform(post("/api/orders/" + order + "/cancel").with(TestAuth.tenant(2)))
                 .andExpect(status().isNotFound());
         assertEquals(8, stock(a));
     }
@@ -162,7 +162,7 @@ class OrderCheckoutTest {
         expiryJob.releaseExpired();
 
         assertEquals(10, stock(a));
-        mvc.perform(get("/api/orders/" + order).header("X-Tenant-ID", "1"))
+        mvc.perform(get("/api/orders/" + order).with(TestAuth.tenant(1)))
                 .andExpect(jsonPath("$.status").value("CANCELLED"));
     }
 }

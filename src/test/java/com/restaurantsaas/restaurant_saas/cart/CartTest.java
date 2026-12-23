@@ -1,5 +1,5 @@
 package com.restaurantsaas.restaurant_saas.cart;
-
+import com.restaurantsaas.restaurant_saas.TestAuth;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -37,7 +37,7 @@ class CartTest {
 
     private long createItem(String name, String price) throws Exception {
         MvcResult r = mvc.perform(post("/api/menu")
-                        .header("X-Tenant-ID", "1")
+                        .with(TestAuth.tenant(1))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"" + name + "\",\"description\":\"x\",\"price\":" + price + "}"))
                 .andExpect(status().isCreated()).andReturn();
@@ -45,16 +45,16 @@ class CartTest {
     }
 
     private long createCart() throws Exception {
-        MvcResult r = mvc.perform(post("/api/carts").header("X-Tenant-ID", "1"))
+        MvcResult r = mvc.perform(post("/api/carts").with(TestAuth.tenant(1)))
                 .andExpect(status().isCreated()).andReturn();
         long id = ((Number) JsonPath.read(r.getResponse().getContentAsString(), "$.cartId")).longValue();
         cartIds.add(id);
         return id;
     }
 
-    private void putItem(String tenant, long cartId, long itemId, int qty, int expectedStatus) throws Exception {
+    private void putItem(long tenant, long cartId, long itemId, int qty, int expectedStatus) throws Exception {
         mvc.perform(put("/api/carts/" + cartId + "/items/" + itemId)
-                        .header("X-Tenant-ID", tenant)
+                         .with(TestAuth.tenant(tenant))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"quantity\":" + qty + "}"))
                 .andExpect(status().is(expectedStatus));
@@ -66,10 +66,10 @@ class CartTest {
         long b = createItem("TEST-Dish B", "25.50");
         long cart = createCart();
 
-        putItem("1", cart, a, 2, 200);   // 20.00
-        putItem("1", cart, b, 3, 200);   // 76.50
+        putItem(1, cart, a, 2, 200);   // 20.00
+        putItem(1, cart, b, 3, 200);   // 76.50
 
-        mvc.perform(get("/api/carts/" + cart).header("X-Tenant-ID", "1"))
+        mvc.perform(get("/api/carts/" + cart).with(TestAuth.tenant(1)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.lines.length()").value(2))
                 .andExpect(jsonPath("$.total").value(96.5));
@@ -79,17 +79,17 @@ class CartTest {
     void other_tenant_cannot_read_or_change_the_cart() throws Exception {
         long a = createItem("TEST-Dish A", "10.00");
         long cart = createCart();
-        putItem("1", cart, a, 1, 200);
+        putItem(1, cart, a, 1, 200);
 
-        mvc.perform(get("/api/carts/" + cart).header("X-Tenant-ID", "2"))
+        mvc.perform(get("/api/carts/" + cart).with(TestAuth.tenant(2)))
                 .andExpect(status().isNotFound());
-        putItem("2", cart, a, 5, 404);
+        putItem(2, cart, a, 5, 404);
     }
 
     @Test
     void invalid_quantity_is_rejected() throws Exception {
         long a = createItem("TEST-Dish A", "10.00");
         long cart = createCart();
-        putItem("1", cart, a, 0, 400);
+        putItem(1, cart, a, 0, 400);
     }
 }
