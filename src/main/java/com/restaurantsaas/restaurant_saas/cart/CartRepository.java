@@ -13,17 +13,23 @@ public class CartRepository {
         this.jdbc = jdbc;
     }
 
-    public Long createCart(Long tenantId) {
-        return jdbc.sql("INSERT INTO carts (tenant_id) VALUES (:tenantId) RETURNING id")
-                .param("tenantId", tenantId)
-                .query(Long.class)
-                .single();
+    public Long createCart(Long tenantId, Long userId) {
+    return jdbc.sql("INSERT INTO carts (tenant_id, user_id) VALUES (:tenantId, :userId) RETURNING id")
+            .param("tenantId", tenantId)
+            .param("userId", userId)
+            .query(Long.class)
+            .single();
     }
 
-    public boolean cartExists(Long tenantId, Long cartId) {
-        return jdbc.sql("SELECT count(*) FROM carts WHERE id = :cartId AND tenant_id = :tenantId")
+    // true only if the cart exists AND belongs to this user
+    public boolean cartExists(Long tenantId, Long userId, Long cartId) {
+        return jdbc.sql("""
+                SELECT count(*) FROM carts
+                WHERE id = :cartId AND tenant_id = :tenantId AND user_id = :userId
+                """)
                 .param("cartId", cartId)
                 .param("tenantId", tenantId)
+                .param("userId", userId)
                 .query(Integer.class)
                 .single() == 1;
     }

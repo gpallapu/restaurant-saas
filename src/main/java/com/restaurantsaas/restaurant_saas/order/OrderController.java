@@ -1,8 +1,11 @@
 package com.restaurantsaas.restaurant_saas.order;
 
-import com.restaurantsaas.restaurant_saas.tenant.TenantContext;
+import com.restaurantsaas.restaurant_saas.auth.CurrentUser;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
+import java.util.List;
 
 @RestController
 @RequestMapping("/api")
@@ -16,17 +19,22 @@ public class OrderController {
 
     @PostMapping("/carts/{cartId}/checkout")
     @ResponseStatus(HttpStatus.CREATED)
-    public OrderView checkout(@PathVariable Long cartId) {
-        return service.checkout(TenantContext.get(), cartId);
+    public OrderView checkout(@AuthenticationPrincipal Jwt jwt, @PathVariable Long cartId) {
+        return service.checkout(CurrentUser.from(jwt), cartId);
+    }
+
+    @GetMapping("/orders")
+    public List<OrderSummary> list(@AuthenticationPrincipal Jwt jwt) {
+        return service.list(CurrentUser.from(jwt));
     }
 
     @GetMapping("/orders/{orderId}")
-    public OrderView get(@PathVariable Long orderId) {
-        return service.view(TenantContext.get(), orderId);
+    public OrderView get(@AuthenticationPrincipal Jwt jwt, @PathVariable Long orderId) {
+        return service.view(CurrentUser.from(jwt), orderId);
     }
 
     @PostMapping("/orders/{orderId}/cancel")
-    public OrderView cancel(@PathVariable Long orderId) {
-        return service.cancel(TenantContext.get(), orderId);
+    public OrderView cancel(@AuthenticationPrincipal Jwt jwt, @PathVariable Long orderId) {
+        return service.cancel(CurrentUser.from(jwt), orderId);
     }
 }

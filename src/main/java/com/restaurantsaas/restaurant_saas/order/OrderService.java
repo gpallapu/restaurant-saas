@@ -1,5 +1,5 @@
 package com.restaurantsaas.restaurant_saas.order;
-
+import com.restaurantsaas.restaurant_saas.auth.CurrentUser;
 import com.restaurantsaas.restaurant_saas.cart.CartLine;
 import com.restaurantsaas.restaurant_saas.cart.CartRepository;
 import com.restaurantsaas.restaurant_saas.inventory.InventoryRepository;
@@ -29,8 +29,9 @@ public class OrderService {
         this.inventory = inventory;
     }
     @Transactional
-    public OrderView checkout(Long tenantId, Long cartId) {
-        if (!carts.cartExists(tenantId, cartId)) {
+    public OrderView checkout(CurrentUser user, Long cartId) {
+        Long tenantId = user.tenantId();
+        if (!carts.cartExists(tenantId, user.id(), cartId)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Cart not found");
         }
         List<CartLine> lines = carts.findLines(tenantId, cartId);
@@ -50,12 +51,13 @@ public class OrderService {
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 
         Long orderId = jdbc.sql("""
-                INSERT INTO orders (tenant_id, status, total)
-                VALUES (:tenantId, 'PENDING', :total) RETURNING id
-                """)
-                .param("tenantId", tenantId)
-                .param("total", total)
-                .query(Long.class).single();
+            INSERT INTO orders (tenant_id, user_id, status, total)
+            VALUES (:tenantId, :userId, 'PENDING', :total) RETURNING id
+            """)
+            .param("tenantId", tenantId)
+            .param("userId", user.id())
+            .param("total", total)
+            .query(Long.class).single();
 
         for (CartLine line : lines) {
             jdbc.sql("""
@@ -95,43 +97,50 @@ public class OrderService {
                 .param("tenantId", tenantId)
                 .update();
         
-        return view(tenantId, orderId);
+      return view(user, orderId);
     }
 
-    public OrderView view(Long tenantId, Long orderId) {
-        OrderHeader header = jdbc.sql("""
-                SELECT status, total FROM orders
-                WHERE id = :orderId AND tenant_id = :tenantId
-                """)
-                .param("orderId", orderId)
-                .param("tenantId", tenantId)
-                .query(OrderHeader.class).optional()
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+    public OrderView view(CurrentUser user, Long orderId) {
+    OrderHeader header = jdbc.sql("""
+            SELECT status, total FROM orders
+            WHERE id = :orderId AND tenant_id = :tenantId
+              AND (:admin OR user_id = :userId)
+            """)
+            .param("orderId", orderId)
+            .param("tenantId", user.tenantId())
+            .param("admin", user.isAdmin())
+            .param("userId", user.id())
+            .query(OrderHeader.class).optional()
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
 
-        List<OrderLine> lines = jdbc.sql("""
-                SELECT name, unit_price, quantity FROM order_items
-                WHERE order_id = :orderId AND tenant_id = :tenantId ORDER BY name
-                """)
-                .param("orderId", orderId)
-                .param("tenantId", tenantId)
-                .query(OrderLine.class).list();
+    List<OrderLine> lines = jdbc.sql("""
+            SELECT name, unit_price, quantity FROM order_items
+            WHERE order_id = :orderId AND tenant_id = :tenantId ORDER BY name
+            """)
+            .param("orderId", orderId)
+            .param("tenantId", user.tenantId())
+            .query(OrderLine.class).list();
 
         return new OrderView(orderId, header.status(), header.total(), lines);
     }
-
+    public List<OrderSummary> list(CurrentUser user) {
+        return jdbc.sql("""
+                SELECT id AS order_id, status, total FROM orders
+                WHERE tenant_id = :tenantId AND (:admin OR user_id = :userId)
+                ORDER BY id DESC
+                """)
+                .param("tenantId", user.tenantId())
+                .param("admin", user.isAdmin())
+                .param("userId", user.id())
+                .query(OrderSummary.class).list();
+    }
     @Transactional
-    public OrderView cancel(Long tenantId, Long orderId) {
-        if (!doCancel(tenantId, orderId)) {
-            boolean exists = jdbc.sql("""
-                    SELECT count(*) FROM orders WHERE id = :orderId AND tenant_id = :tenantId
-                    """)
-                    .param("orderId", orderId)
-                    .param("tenantId", tenantId)
-                    .query(Integer.class).single() == 1;
-            throw new ResponseStatusException(exists ? HttpStatus.CONFLICT : HttpStatus.NOT_FOUND,
-                    exists ? "Only pending orders can be cancelled" : "Order not found");
+    public OrderView cancel(CurrentUser user, Long orderId) {
+        view(user, orderId);                          // 404 if this user may not see the order
+        if (!doCancel(user.tenantId(), orderId)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Only pending orders can be cancelled");
         }
-        return view(tenantId, orderId);
+        return view(user, orderId);
     }
     
     // Used by the expiry job

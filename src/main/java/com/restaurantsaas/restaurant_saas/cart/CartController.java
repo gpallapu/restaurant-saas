@@ -1,9 +1,11 @@
 package com.restaurantsaas.restaurant_saas.cart;
 
-import com.restaurantsaas.restaurant_saas.tenant.TenantContext;
+import com.restaurantsaas.restaurant_saas.auth.CurrentUser;
 import jakarta.validation.Valid;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import java.math.BigDecimal;
@@ -22,43 +24,51 @@ public class CartController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public Map<String, Long> create() {
-        return Map.of("cartId", repo.createCart(TenantContext.get()));
+    public Map<String, Long> create(@AuthenticationPrincipal Jwt jwt) {
+        CurrentUser user = CurrentUser.from(jwt);
+        return Map.of("cartId", repo.createCart(user.tenantId(), user.id()));
     }
 
     @PutMapping("/{cartId}/items/{itemId}")
-    public CartView setItem(@PathVariable Long cartId, @PathVariable Long itemId,
+    public CartView setItem(@AuthenticationPrincipal Jwt jwt,
+                            @PathVariable Long cartId, @PathVariable Long itemId,
                             @Valid @RequestBody CartItemRequest req) {
-        Long tenantId = TenantContext.get();
+        CurrentUser user = CurrentUser.from(jwt);
+        requireOwnCart(user, cartId);
         boolean saved;
         try {
-            saved = repo.setItem(tenantId, cartId, itemId, req.quantity());
+            saved = repo.setItem(user.tenantId(), cartId, itemId, req.quantity());
         } catch (DataIntegrityViolationException e) {
-            // the cart does not exist for this tenant
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Cart not found");
         }
         if (!saved) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Menu item not available");
         }
-        return view(tenantId, cartId);
+        return view(user.tenantId(), cartId);
     }
 
     @DeleteMapping("/{cartId}/items/{itemId}")
-    public CartView removeItem(@PathVariable Long cartId, @PathVariable Long itemId) {
-        Long tenantId = TenantContext.get();
-        if (!repo.removeItem(tenantId, cartId, itemId)) {
+    public CartView removeItem(@AuthenticationPrincipal Jwt jwt,
+                               @PathVariable Long cartId, @PathVariable Long itemId) {
+        CurrentUser user = CurrentUser.from(jwt);
+        requireOwnCart(user, cartId);
+        if (!repo.removeItem(user.tenantId(), cartId, itemId)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
-        return view(tenantId, cartId);
+        return view(user.tenantId(), cartId);
     }
 
     @GetMapping("/{cartId}")
-    public CartView get(@PathVariable Long cartId) {
-        Long tenantId = TenantContext.get();
-        if (!repo.cartExists(tenantId, cartId)) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+    public CartView get(@AuthenticationPrincipal Jwt jwt, @PathVariable Long cartId) {
+        CurrentUser user = CurrentUser.from(jwt);
+        requireOwnCart(user, cartId);
+        return view(user.tenantId(), cartId);
+    }
+
+    private void requireOwnCart(CurrentUser user, Long cartId) {
+        if (!repo.cartExists(user.tenantId(), user.id(), cartId)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Cart not found");
         }
-        return view(tenantId, cartId);
     }
 
     private CartView view(Long tenantId, Long cartId) {
