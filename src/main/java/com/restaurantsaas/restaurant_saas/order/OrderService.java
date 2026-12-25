@@ -124,7 +124,7 @@ public class OrderService {
         return new OrderView(orderId, header.status(), header.total(), lines);
     }
     public List<OrderSummary> list(CurrentUser user) {
-        return jdbc.sql("""
+        List<OrderSummary> orders =  jdbc.sql("""
                 SELECT id AS order_id, status, total FROM orders
                 WHERE tenant_id = :tenantId AND (:admin OR user_id = :userId)
                 ORDER BY id DESC
@@ -133,6 +133,9 @@ public class OrderService {
                 .param("admin", user.isAdmin())
                 .param("userId", user.id())
                 .query(OrderSummary.class).list();
+            if(orders.isEmpty())
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Orders not found");
+            return orders ;
     }
     @Transactional
     public OrderView cancel(CurrentUser user, Long orderId) {

@@ -22,8 +22,8 @@ public class SecurityConfig {
             .csrf(csrf -> csrf.disable())                       // token API, no cookies
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth
-                .requestMatchers("/error", "/api/auth/**",
-                        "/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**").permitAll()
+                .requestMatchers("/", "/index.html", "/favicon.ico", "/error", "/api/auth/**",
+        "/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/menu", "/api/menu/**").authenticated()
                 .requestMatchers("/api/menu/**", "/api/inventory/**").hasRole("RESTAURANT_ADMIN")
                 .anyRequest().authenticated())
