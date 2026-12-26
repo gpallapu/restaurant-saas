@@ -15,7 +15,9 @@ public class PaymentService {
 
     record OrderToPay(String status, BigDecimal total) {}
     record PaymentRow(Long id, Long tenantId, Long orderId, String providerOrderId,
-                      String status, BigDecimal amount, String currency) {}
+                      String status, BigDecimal amount, String currency, String settledVia) {}   // NEW field
+    record RefundRow(Long id, Long orderId, String providerPaymentId, String status,
+                     BigDecimal amount, String settledVia) {}                                    // NEW field
 
     private final JdbcClient jdbc;
     private final PaymentGateway gateway;
@@ -26,9 +28,10 @@ public class PaymentService {
         this.jdbc = jdbc;
         this.gateway = gateway;
         this.holdExtensionMinutes = holdExtensionMinutes;
+        org.slf4j.LoggerFactory.getLogger(PaymentService.class)
+                .info("Payment gateway in use: {}", gateway.name());
     }
 
-    // Gateways count in the smallest unit: 440.00 rupees is 44000 paise
     static long toMinor(BigDecimal amount) {
         return amount.movePointRight(2).longValueExact();
     }
@@ -37,7 +40,6 @@ public class PaymentService {
 
     @Transactional
     public StartedPayment start(CurrentUser user, Long orderId) {
-        // Only the owner may pay, and the amount always comes from OUR order, never from the client
         OrderToPay order = jdbc.sql("""
                 SELECT status, total FROM orders
                 WHERE id = :orderId AND tenant_id = :tenantId AND user_id = :userId
@@ -73,7 +75,6 @@ public class PaymentService {
                 .param("amount", order.total())
                 .query(Long.class).single();
 
-        // A customer who is in the middle of paying must not lose the stock hold: extend it, once
         if (firstAttempt) {
             jdbc.sql("""
                     UPDATE reservations
@@ -89,12 +90,13 @@ public class PaymentService {
                 gatewayOrder.publicKey(), amountMinor, "INR");
     }
 
-    /* ---------- 2. the browser reports the result ---------- */
+    /* ---------- 2. path A: the browser reports the result ---------- */
 
     @Transactional
     public PaymentView confirm(CurrentUser user, Long paymentId, ConfirmRequest req) {
         PaymentRow payment = jdbc.sql("""
-                SELECT p.id, p.tenant_id, p.order_id, p.provider_order_id, p.status, p.amount, p.currency
+                SELECT p.id, p.tenant_id, p.order_id, p.provider_order_id, p.status, p.amount, p.currency,
+                       p.settled_via
                 FROM payments p
                 JOIN orders o ON o.id = p.order_id AND o.tenant_id = p.tenant_id
                 WHERE p.id = :paymentId AND p.tenant_id = :tenantId AND o.user_id = :userId
@@ -105,23 +107,19 @@ public class PaymentService {
                 .query(PaymentRow.class).optional()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Payment not found"));
 
-        // Step A: is the message genuine? (signature)
         if (!gateway.verifyBrowserConfirmation(payment.providerOrderId(), req.providerPaymentId(), req.signature())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid payment signature");
         }
-        // Step B: ask the gateway what really happened
         GatewayPayment gatewayPayment = gateway.fetchPayment(req.providerPaymentId());
-        return settle(payment.providerOrderId(), gatewayPayment);
+        return settle(payment.providerOrderId(), gatewayPayment, SettleSource.BROWSER);       // NEW argument
     }
 
     /* ---------- 3. the single place where a payment changes an order ---------- */
 
-    // Safe to call any number of times, from the browser path or (session P2) the webhook
     @Transactional
-    public PaymentView settle(String providerOrderId, GatewayPayment gp) {
-        // Lock this payment row so two simultaneous confirmations take turns
+    public PaymentView settle(String providerOrderId, GatewayPayment gp, SettleSource source) {   // NEW parameter
         PaymentRow payment = jdbc.sql("""
-                SELECT id, tenant_id, order_id, provider_order_id, status, amount, currency
+                SELECT id, tenant_id, order_id, provider_order_id, status, amount, currency, settled_via
                 FROM payments WHERE method = :method AND provider_order_id = :providerOrderId
                 FOR UPDATE
                 """)
@@ -133,25 +131,23 @@ public class PaymentService {
         if (!providerOrderId.equals(gp.providerOrderId())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Payment belongs to a different order");
         }
-        // Already settled once: do nothing (idempotent)
+        // Already settled by an earlier path: change nothing, keep that path's name
         if (!"CREATED".equals(payment.status()) && !"FAILED".equals(payment.status())) {
             return view(payment, payment.status());
         }
         if ("failed".equals(gp.status())) {
-            return setStatus(payment, "FAILED", gp.providerPaymentId());
+            return setStatus(payment, "FAILED", gp.providerPaymentId(), source);
         }
         if (!"captured".equals(gp.status())) {
-            return view(payment, payment.status());          // authorized only: not money yet
+            return view(payment, payment.status());
         }
-        // Captured, but is it the right amount? Never mark an order paid for the wrong sum
         if (gp.amountMinor() != toMinor(payment.amount()) || !payment.currency().equals(gp.currency())) {
-            return setStatus(payment, "AMOUNT_MISMATCH", gp.providerPaymentId());
+            return setStatus(payment, "AMOUNT_MISMATCH", gp.providerPaymentId(), source);
         }
 
-        // Guarded update: only a PENDING order can become PAID, exactly once
         int paid = jdbc.sql("""
                 UPDATE orders SET status = 'PAID'
-                WHERE id = :orderId AND tenant_id = :tenantId AND status IN ('PENDING')
+                WHERE id = :orderId AND tenant_id = :tenantId AND status = 'PENDING'
                 """)
                 .param("orderId", payment.orderId())
                 .param("tenantId", payment.tenantId())
@@ -164,17 +160,44 @@ public class PaymentService {
                     .param("tenantId", payment.tenantId())
                     .param("orderId", payment.orderId())
                     .update();
-            return setStatus(payment, "CAPTURED", gp.providerPaymentId());
+            return setStatus(payment, "CAPTURED", gp.providerPaymentId(), source);
         }
-        // Money arrived but the order was already cancelled (or already paid by another attempt)
-        return setStatus(payment, "NEEDS_REFUND", gp.providerPaymentId());
+        return setStatus(payment, "NEEDS_REFUND", gp.providerPaymentId(), source);
     }
 
-    /* ---------- 4. list the attempts of an order ---------- */
+    public boolean knows(String providerOrderId) {
+        return jdbc.sql("SELECT count(*) FROM payments WHERE method = :method AND provider_order_id = :po")
+                .param("method", gateway.name())
+                .param("po", providerOrderId)
+                .query(Integer.class).single() > 0;
+    }
+
+    /* ---------- 4. refund (admin) ---------- */
+
+    @Transactional
+    public PaymentView refund(CurrentUser admin, Long paymentId) {
+        RefundRow p = jdbc.sql("""
+                SELECT id, order_id, provider_payment_id, status, amount, settled_via FROM payments
+                WHERE id = :id AND tenant_id = :tenantId FOR UPDATE
+                """)
+                .param("id", paymentId)
+                .param("tenantId", admin.tenantId())
+                .query(RefundRow.class).optional()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Payment not found"));
+        if (!"NEEDS_REFUND".equals(p.status())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Only payments flagged for refund can be refunded");
+        }
+        gateway.refund(p.providerPaymentId(), toMinor(p.amount()));
+        jdbc.sql("UPDATE payments SET status = 'REFUNDED', updated_at = now() WHERE id = :id")
+                .param("id", paymentId).update();
+        return new PaymentView(p.id(), p.orderId(), "REFUNDED", p.amount(), "INR", p.settledVia());
+    }
+
+    /* ---------- 5. list the attempts of an order ---------- */
 
     public List<PaymentView> list(CurrentUser user, Long orderId) {
-        List<PaymentView> payments =  jdbc.sql("""
-                SELECT p.id AS payment_id, p.order_id, p.status, p.amount, p.currency
+        return jdbc.sql("""
+                SELECT p.id AS payment_id, p.order_id, p.status, p.amount, p.currency, p.settled_via
                 FROM payments p
                 JOIN orders o ON o.id = p.order_id AND o.tenant_id = p.tenant_id
                 WHERE p.order_id = :orderId AND p.tenant_id = :tenantId
@@ -186,24 +209,25 @@ public class PaymentService {
                 .param("admin", user.isAdmin())
                 .param("userId", user.id())
                 .query(PaymentView.class).list();
-            if(payments.isEmpty())
-                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Payment not found");
-            return payments;
     }
 
-    private PaymentView setStatus(PaymentRow payment, String status, String providerPaymentId) {
+    private PaymentView setStatus(PaymentRow payment, String status, String providerPaymentId, SettleSource source) {
         jdbc.sql("""
-                UPDATE payments SET status = :status, provider_payment_id = :providerPaymentId, updated_at = now()
+                UPDATE payments
+                SET status = :status, provider_payment_id = :providerPaymentId,
+                    settled_via = :via, updated_at = now()
                 WHERE id = :id
                 """)
                 .param("status", status)
                 .param("providerPaymentId", providerPaymentId)
+                .param("via", source.name())                                                     // NEW
                 .param("id", payment.id())
                 .update();
-        return view(payment, status);
+        return new PaymentView(payment.id(), payment.orderId(), status, payment.amount(),
+                payment.currency(), source.name());
     }
 
     private PaymentView view(PaymentRow p, String status) {
-        return new PaymentView(p.id(), p.orderId(), status, p.amount(), p.currency());
+        return new PaymentView(p.id(), p.orderId(), status, p.amount(), p.currency(), p.settledVia());
     }
 }

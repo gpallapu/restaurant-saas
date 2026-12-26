@@ -34,4 +34,9 @@ public class PaymentController {
     public List<PaymentView> list(@AuthenticationPrincipal Jwt jwt, @PathVariable Long orderId) {
         return service.list(CurrentUser.from(jwt), orderId);
     }
+
+    @PostMapping("/payments/{paymentId}/refund")
+    public PaymentView refund(@AuthenticationPrincipal Jwt jwt, @PathVariable Long paymentId) {
+        return service.refund(CurrentUser.from(jwt), paymentId);
+    }
 }

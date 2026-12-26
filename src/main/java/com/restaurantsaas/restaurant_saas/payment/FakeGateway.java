@@ -1,4 +1,5 @@
 package com.restaurantsaas.restaurant_saas.payment;
+import java.util.List;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
@@ -14,6 +15,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class FakeGateway implements PaymentGateway {
 
     private static final String SECRET = "fake-gateway-secret";
+    private static final String WEBHOOK_SECRET = "fake-webhook-secret";
 
     private final Map<String, Long> orderAmounts = new ConcurrentHashMap<>();
     private final Map<String, GatewayPayment> payments = new ConcurrentHashMap<>();
@@ -44,6 +46,30 @@ public class FakeGateway implements PaymentGateway {
         return payment;
     }
 
+
+    @Override
+    public boolean verifyWebhookSignature(String rawBody, String signature) {
+        return Hmac.matches(signWebhook(rawBody), signature);
+    }
+
+    public static String signWebhook(String rawBody) {
+        return Hmac.sha256Hex(WEBHOOK_SECRET, rawBody);
+    }
+
+    @Override
+    public String refund(String providerPaymentId, long amountMinor) {
+        if (!payments.containsKey(providerPaymentId)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown payment");
+        }
+        return "fake_refund_" + UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    @Override
+    public List<GatewayPayment> fetchPaymentsForOrder(String providerOrderId) {
+        return payments.values().stream()
+                .filter(p -> p.providerOrderId().equals(providerOrderId))
+                .toList();
+    }
     // ---- what the customer's card payment would do, for demos and tests ----
 
     public String simulateCapture(String providerOrderId) {

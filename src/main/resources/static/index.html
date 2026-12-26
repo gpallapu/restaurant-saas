@@ -210,7 +210,8 @@ async function loadOrders() {
   if (!r.ok) return;
   $('orders').innerHTML = r.data.map(o => `<tr><td>#${esc(o.orderId)}</td><td>${esc(o.status)}</td><td>${esc(o.total)}</td>
       <td><button data-view="${esc(o.orderId)}">View</button>
-      ${o.status === 'PENDING' ? `<button data-cancel="${esc(o.orderId)}">Cancel</button>` : ''}</td></tr>`).join('')
+      ${o.status === 'PENDING' ? `<button data-pay="${esc(o.orderId)}" class="primary">Pay now</button> <button data-cancel="${esc(o.orderId)}">Cancel</button>` : ''}
+      ${o.status === 'PAID' ? `<button data-receipt="${esc(o.orderId)}">Receipt</button>` : ''}</td></tr>`).join('')
     || '<tr><td class="muted">No orders yet.</td></tr>';
 }
 async function viewOrder(id) {
@@ -226,6 +227,45 @@ async function cancelOrder(id) {
   loadOrders(); if (r.ok) viewOrder(id);
 }
 
+/* ---------- payment ---------- */
+async function payNow(orderId) {
+  const s = await api('POST', `/api/orders/${orderId}/payments`);
+  if (!s.ok) return msg(`Could not start the payment (${s.status}).`, true);
+  const p = s.data;
+  if (p.provider === 'FAKE') {                       // learning mode: pretend the customer paid
+    const f = await api('POST', `/api/dev/fake-checkout/${p.providerOrderId}`);
+    if (f.ok) await confirmPayment(p.paymentId, f.data.providerPaymentId, f.data.signature);
+    return;
+  }
+  await loadCheckoutScript();                        // real Razorpay payment window
+  new Razorpay({
+    key: p.publicKey, amount: p.amountMinor, currency: p.currency, order_id: p.providerOrderId,
+    name: 'Restaurant SaaS', description: 'Order #' + orderId,
+    handler: resp => confirmPayment(p.paymentId, resp.razorpay_payment_id, resp.razorpay_signature),
+    modal: { ondismiss: () => msg('Payment window closed. You can press Pay now again.') },
+  }).open();
+}
+function loadCheckoutScript() {
+  if (window.Razorpay) return Promise.resolve();
+  return new Promise((ok, fail) => {
+    const s = document.createElement('script');
+    s.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    s.onload = ok;
+    s.onerror = () => fail(new Error('Could not load the checkout script'));
+    document.head.appendChild(s);
+  });
+}
+async function confirmPayment(paymentId, providerPaymentId, signature) {
+  const r = await api('POST', `/api/payments/${paymentId}/confirm`, { providerPaymentId, signature });
+  msg(r.ok ? `Payment ${r.data.status}` : `Confirmation failed (${r.status})`, !r.ok || r.data.status !== 'CAPTURED');
+  loadOrders();
+}
+async function openReceipt(orderId) {
+  const w = window.open('', '_blank');               // opened first, so the browser does not block it
+  const res = await fetch(`/api/orders/${orderId}/receipt`, { headers: { Authorization: 'Bearer ' + state.token } });
+  if (!res.ok) { w.close(); return msg(`No receipt available (${res.status}).`, true); }
+  w.location = URL.createObjectURL(await res.blob());
+}
 /* ---------- screen ---------- */
 function render() {
   const c = claims();
@@ -255,8 +295,11 @@ $('cart').addEventListener('click', e => {
   if (e.target.id === 'checkoutBtn') checkout();
 });
 $('orders').addEventListener('click', e => {
-  if (e.target.dataset.view) viewOrder(e.target.dataset.view);
-  if (e.target.dataset.cancel) cancelOrder(e.target.dataset.cancel);
+  const d = e.target.dataset;
+  if (d.view) viewOrder(d.view);
+  if (d.cancel) cancelOrder(d.cancel);
+  if (d.pay) payNow(d.pay);
+  if (d.receipt) openReceipt(d.receipt);
 });
 $('loginBtn').onclick = () => login($('lSlug').value.trim(), $('lEmail').value.trim(), $('lPass').value);
 $('regRestBtn').onclick = registerRestaurant;

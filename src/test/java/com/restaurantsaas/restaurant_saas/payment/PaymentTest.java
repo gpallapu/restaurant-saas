@@ -16,9 +16,11 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 // plus the AutoConfigureMockMvc import that works in TenantIsolationTest
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-
+import java.nio.charset.StandardCharsets;
+import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -32,6 +34,8 @@ class PaymentTest {
     @Autowired JdbcClient jdbc;
     @Autowired FakeGateway fake;
     @Autowired ReservationExpiryJob expiryJob;
+
+    @Autowired PaymentReconciliationJob reconciliationJob;
 
     private final List<Long> itemIds = new ArrayList<>();
     private final List<Long> cartIds = new ArrayList<>();
@@ -125,11 +129,13 @@ class PaymentTest {
         String providerPayment = fake.simulateCapture(providerOrder);
         confirm(paymentId, providerPayment, FakeGateway.sign(providerOrder, providerPayment), owner())
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("CAPTURED"));
+                .andExpect(jsonPath("$.status").value("CAPTURED"))
+                .andExpect(jsonPath("$.settledVia").value("BROWSER"));
 
         assertEquals("PAID", orderStatus(order));
         assertEquals("CONFIRMED", reservationStatus(order));
         assertEquals(8, stock());
+        assertEquals("BROWSER", settledVia(order));
     }
 
     @Test
@@ -268,5 +274,166 @@ class PaymentTest {
                 FakeGateway.sign(providerOrder, providerPayment), owner()).andExpect(status().isOk());
 
         start(order, owner(), 409);
+    }
+
+        private long payInFull(long order) throws Exception {
+        MvcResult started = start(order, owner(), 201);
+        long paymentId = idFrom(started, "$.paymentId");
+        String providerOrder = providerOrderOf(started);
+        String providerPayment = fake.simulateCapture(providerOrder);
+        confirm(paymentId, providerPayment, FakeGateway.sign(providerOrder, providerPayment), owner())
+                .andExpect(status().isOk());
+        return paymentId;
+    }
+
+    private ResultActions webhook(String event, String providerOrder, String paymentId, long amount,
+                                  String paymentStatus, String eventId, String signatureOverride) throws Exception {
+        String body = """
+                {"entity":"event","event":"%s","contains":["payment"],"payload":{"payment":{"entity":{"id":"%s","order_id":"%s","amount":%d,"currency":"INR","status":"%s"}}}}
+                """.formatted(event, paymentId, providerOrder, amount, paymentStatus).trim();
+        String signature = signatureOverride != null ? signatureOverride : FakeGateway.signWebhook(body);
+        return mvc.perform(post("/api/webhooks/razorpay").contentType(MediaType.APPLICATION_JSON)
+                .header("X-Razorpay-Signature", signature)
+                .header("X-Razorpay-Event-Id", eventId)
+                .content(body));
+    }
+
+    @Test
+    void a_captured_webhook_settles_the_order_without_the_browser() throws Exception {
+        long order = newOrder();
+        String providerOrder = providerOrderOf(start(order, owner(), 201));
+
+        webhook("payment.captured", providerOrder, "fake_pay_" + UUID.randomUUID(), 2000, "captured",
+                "evt_" + UUID.randomUUID(), null).andExpect(status().isOk());
+
+        assertEquals("PAID", orderStatus(order));
+        assertEquals("CONFIRMED", reservationStatus(order));
+        assertEquals("WEBHOOK", settledVia(order));
+    }
+
+    @Test
+    void a_webhook_with_a_bad_signature_is_rejected() throws Exception {
+        long order = newOrder();
+        String providerOrder = providerOrderOf(start(order, owner(), 201));
+
+        webhook("payment.captured", providerOrder, "fake_pay_x", 2000, "captured",
+                "evt_" + UUID.randomUUID(), "not-the-signature").andExpect(status().isUnauthorized());
+
+        assertEquals("PENDING", orderStatus(order));
+    }
+
+    @Test
+    void a_repeated_webhook_event_is_processed_once() throws Exception {
+        long order = newOrder();
+        String providerOrder = providerOrderOf(start(order, owner(), 201));
+        String paymentId = "fake_pay_" + UUID.randomUUID();
+        String eventId = "evt_" + UUID.randomUUID();
+
+        webhook("payment.captured", providerOrder, paymentId, 2000, "captured", eventId, null).andExpect(status().isOk());
+        webhook("payment.captured", providerOrder, paymentId, 2000, "captured", eventId, null).andExpect(status().isOk());
+
+        int events = jdbc.sql("SELECT count(*) FROM payment_events WHERE event_id = :e").param("e", eventId)
+                .query(Integer.class).single();
+        assertEquals(1, events);
+        assertEquals("PAID", orderStatus(order));
+    }
+
+    @Test
+    void a_webhook_for_an_unknown_order_is_acknowledged_and_ignored() throws Exception {
+        webhook("payment.captured", "order_not_ours", "fake_pay_y", 2000, "captured",
+                "evt_" + UUID.randomUUID(), null).andExpect(status().isOk());
+    }
+
+    @Test
+    void webhook_first_then_browser_confirmation_is_harmless() throws Exception {
+        long order = newOrder();
+        MvcResult started = start(order, owner(), 201);
+        String providerOrder = providerOrderOf(started);
+        String providerPayment = fake.simulateCapture(providerOrder);
+
+        webhook("payment.captured", providerOrder, providerPayment, 2000, "captured",
+                "evt_" + UUID.randomUUID(), null).andExpect(status().isOk());
+        confirm(idFrom(started, "$.paymentId"), providerPayment,
+                FakeGateway.sign(providerOrder, providerPayment), owner())
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CAPTURED"));
+
+        assertEquals("PAID", orderStatus(order));
+        assertEquals("WEBHOOK", settledVia(order));
+    }
+
+    @Test
+    void a_failed_webhook_marks_the_attempt_failed_and_keeps_the_order_pending() throws Exception {
+        long order = newOrder();
+        String providerOrder = providerOrderOf(start(order, owner(), 201));
+
+        webhook("payment.failed", providerOrder, "fake_pay_" + UUID.randomUUID(), 2000, "failed",
+                "evt_" + UUID.randomUUID(), null).andExpect(status().isOk());
+
+        String status = jdbc.sql("SELECT status FROM payments WHERE provider_order_id = :po")
+                .param("po", providerOrder).query(String.class).single();
+        assertEquals("FAILED", status);
+        assertEquals("PENDING", orderStatus(order));
+    }
+
+    @Test
+    void an_admin_can_refund_a_late_payment_once() throws Exception {
+        long order = newOrder();
+        MvcResult started = start(order, owner(), 201);
+        mvc.perform(post("/api/orders/" + order + "/cancel").with(owner())).andExpect(status().isOk());
+        String providerOrder = providerOrderOf(started);
+        String providerPayment = fake.simulateCapture(providerOrder);
+        long paymentId = idFrom(started, "$.paymentId");
+        confirm(paymentId, providerPayment, FakeGateway.sign(providerOrder, providerPayment), owner())
+                .andExpect(jsonPath("$.status").value("NEEDS_REFUND"));
+
+        mvc.perform(post("/api/payments/" + paymentId + "/refund").with(owner())).andExpect(status().isForbidden());
+        mvc.perform(post("/api/payments/" + paymentId + "/refund").with(TestAuth.admin(1)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("REFUNDED"));
+        mvc.perform(post("/api/payments/" + paymentId + "/refund").with(TestAuth.admin(1)))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void a_normal_paid_payment_cannot_be_refunded_here() throws Exception {
+        long paymentId = payInFull(newOrder());
+        mvc.perform(post("/api/payments/" + paymentId + "/refund").with(TestAuth.admin(1)))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void a_lost_browser_result_is_repaired_by_the_reconciliation_job() throws Exception {
+        long order = newOrder();
+        String providerOrder = providerOrderOf(start(order, owner(), 201));
+        fake.simulateCapture(providerOrder);                       // paid at the gateway, nobody told us
+        jdbc.sql("UPDATE payments SET created_at = now() - interval '5 minutes' WHERE order_id = :id")
+                .param("id", order).update();
+
+        reconciliationJob.reconcile();
+
+        assertEquals("PAID", orderStatus(order));
+        assertEquals("RECONCILE", settledVia(order));
+    }
+
+    @Test
+    void a_receipt_exists_only_for_a_paid_order_and_only_for_the_owner_or_an_admin() throws Exception {
+        long order = newOrder();
+        mvc.perform(get("/api/orders/" + order + "/receipt").with(owner())).andExpect(status().isNotFound());
+
+        payInFull(order);
+
+        MvcResult pdf = mvc.perform(get("/api/orders/" + order + "/receipt").with(owner()))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType("application/pdf"))
+                .andReturn();
+        assertEquals("%PDF", new String(pdf.getResponse().getContentAsByteArray(), 0, 4, StandardCharsets.US_ASCII));
+
+        mvc.perform(get("/api/orders/" + order + "/receipt").with(TestAuth.otherCustomer(1))).andExpect(status().isNotFound());
+        mvc.perform(get("/api/orders/" + order + "/receipt").with(TestAuth.admin(1))).andExpect(status().isOk());
+        mvc.perform(get("/api/orders/" + order + "/receipt").with(TestAuth.admin(2))).andExpect(status().isNotFound());
+    }
+
+    private String settledVia(long orderId) {
+        return jdbc.sql("SELECT settled_via FROM payments WHERE order_id = :id AND status = 'CAPTURED'")
+                .param("id", orderId).query(String.class).single();
     }
 }
