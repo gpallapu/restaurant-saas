@@ -210,7 +210,9 @@ async function loadOrders() {
   if (!r.ok) return;
   $('orders').innerHTML = r.data.map(o => `<tr><td>#${esc(o.orderId)}</td><td>${esc(o.status)}</td><td>${esc(o.total)}</td>
       <td><button data-view="${esc(o.orderId)}">View</button>
-      ${o.status === 'PENDING' ? `<button data-pay="${esc(o.orderId)}" class="primary">Pay now</button> <button data-cancel="${esc(o.orderId)}">Cancel</button>` : ''}
+      ${o.status === 'PENDING' ? `<button data-pay="${esc(o.orderId)}" class="primary">Pay now</button>
+        <button data-fakehook="${esc(o.orderId)}">Pay by webhook (fake)</button>
+        <button data-cancel="${esc(o.orderId)}">Cancel</button>` : ''}
       ${o.status === 'PAID' ? `<button data-receipt="${esc(o.orderId)}">Receipt</button>` : ''}</td></tr>`).join('')
     || '<tr><td class="muted">No orders yet.</td></tr>';
 }
@@ -237,6 +239,7 @@ async function payNow(orderId) {
     if (f.ok) await confirmPayment(p.paymentId, f.data.providerPaymentId, f.data.signature);
     return;
   }
+
   await loadCheckoutScript();                        // real Razorpay payment window
   new Razorpay({
     key: p.publicKey, amount: p.amountMinor, currency: p.currency, order_id: p.providerOrderId,
@@ -244,6 +247,16 @@ async function payNow(orderId) {
     handler: resp => confirmPayment(p.paymentId, resp.razorpay_payment_id, resp.razorpay_signature),
     modal: { ondismiss: () => msg('Payment window closed. You can press Pay now again.') },
   }).open();
+}
+
+async function payByWebhook(orderId) {
+  const s = await api('POST', `/api/orders/${orderId}/payments`);
+  if (!s.ok) return msg(`Could not start the payment (${s.status}).`, true);
+  if (s.data.provider !== 'FAKE') return msg('This button works in fake mode only.', true);
+  const w = await api('POST', `/api/dev/fake-webhook/${s.data.providerOrderId}`);
+  msg(w.ok ? 'Webhook delivered by the fake gateway. The order should now be PAID.' : `Webhook failed (${w.status})`, !w.ok);
+  loadOrders();
+  
 }
 function loadCheckoutScript() {
   if (window.Razorpay) return Promise.resolve();
@@ -299,6 +312,7 @@ $('orders').addEventListener('click', e => {
   if (d.view) viewOrder(d.view);
   if (d.cancel) cancelOrder(d.cancel);
   if (d.pay) payNow(d.pay);
+  if (d.fakehook) payByWebhook(d.fakehook);
   if (d.receipt) openReceipt(d.receipt);
 });
 $('loginBtn').onclick = () => login($('lSlug').value.trim(), $('lEmail').value.trim(), $('lPass').value);
