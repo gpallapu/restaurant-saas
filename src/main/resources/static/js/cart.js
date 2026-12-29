@@ -5,14 +5,26 @@ import { el, money, toast, navigate } from './ui.js';
 const getCartId = () => sessionStorage.getItem('cartId');
 const setCartId = id => sessionStorage.setItem('cartId', id);
 const clearCartId = () => sessionStorage.removeItem('cartId');
+const changed = () => document.dispatchEvent(new CustomEvent('cartchanged'));   // tells the app to refresh the Cart label
 
 // The current cart, or null when there is none (never created, or already checked out)
 async function fetchCart() {
-  if (!getCartId()) return null;
-  const r = await api('GET', `/api/carts/${getCartId()}`);
-  if (r.ok) return r.data;
-  clearCartId();
+  // 1. the cart this tab already knows about
+  if (getCartId()) {
+    const r = await api('GET', `/api/carts/${getCartId()}`);
+    if (r.ok) return r.data;
+    clearCartId();
+  }
+  // 2. otherwise ask the server for this customer's open cart (after a log out and log in, or in a new tab)
+  const c = await api('GET', '/api/carts/current');
+  if (c.ok) { setCartId(c.data.cartId); return c.data; }
   return null;
+}
+
+// How many dishes are waiting in the cart (shown on the Cart tab)
+export async function cartCount() {
+  const cart = await fetchCart();
+  return cart ? cart.lines.reduce((n, l) => n + l.quantity, 0) : 0;
 }
 
 export async function addToCart(itemId, name) {
@@ -25,12 +37,14 @@ export async function addToCart(itemId, name) {
   const existing = cart?.lines.find(l => l.menuItemId === itemId)?.quantity ?? 0;
   const r = await api('PUT', `/api/carts/${getCartId()}/items/${itemId}`, { quantity: existing + 1 });
   toast(r.ok ? `${name} added to your cart` : `${name} is no longer available.`, r.ok ? 'ok' : 'bad');
+  changed();
 }
 
 async function setQuantity(itemId, quantity) {        // a quantity below 1 removes the line
   const url = `/api/carts/${getCartId()}/items/${itemId}`;
   const r = quantity < 1 ? await api('DELETE', url) : await api('PUT', url, { quantity });
   if (!r.ok) toast('The cart could not be updated.', 'bad');
+  changed();
 }
 
 export async function loadCart(box) {
@@ -68,12 +82,19 @@ export async function loadCart(box) {
 async function placeOrder(btn) {
   btn.disabled = true;
   const r = await api('POST', `/api/carts/${getCartId()}/checkout`);
+  if (r.status === 404) {                       // the cart was already ordered or changed in another window
+    clearCartId();
+    changed();
+    toast('This cart was already ordered in another window. Showing the latest.', 'bad');
+    return navigate('cart');
+  }
   if (!r.ok) {
     btn.disabled = false;
     return toast(r.status === 409 ? 'A dish is unavailable or there is not enough stock. Reduce the quantity or remove it.'
                                   : `The order could not be placed (${r.status || 'no connection'}).`, 'bad');
   }
   clearCartId();
+  changed();
   toast(`Order #${r.data.orderId} placed. Pay to confirm it.`);
   navigate('orders');
 }

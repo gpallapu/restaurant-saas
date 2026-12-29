@@ -3,6 +3,7 @@ package com.restaurantsaas.restaurant_saas.cart;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public class CartRepository {
@@ -78,4 +79,20 @@ public class CartRepository {
                 .query(CartLine.class)
                 .list();
     }
+
+    // The caller's open cart: one that has items wins, otherwise the newest
+        public Optional<Long> findLatestCartId(Long tenantId, Long userId) {
+            return jdbc.sql("""
+                    SELECT c.id FROM carts c
+                    WHERE c.tenant_id = :tenantId AND c.user_id = :userId
+                    ORDER BY EXISTS (SELECT 1 FROM cart_items ci
+                                    WHERE ci.cart_id = c.id AND ci.tenant_id = c.tenant_id) DESC,
+                            c.id DESC
+                    LIMIT 1
+                    """)
+                    .param("tenantId", tenantId)
+                    .param("userId", userId)
+                    .query(Long.class)
+                    .optional();
+        }
 }

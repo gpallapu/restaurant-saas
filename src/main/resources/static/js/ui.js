@@ -22,7 +22,7 @@ export function toast(text, kind = 'ok') {
   box.className = kind;
   box.hidden = false;
   clearTimeout(timer);
-  timer = setTimeout(() => { box.hidden = true; }, 4000);
+  timer = setTimeout(() => { box.hidden = true; }, kind === 'bad' ? 6000 : 4000);
 }
 
 // Lets one screen ask the app to switch tab without importing app.js

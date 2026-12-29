@@ -92,4 +92,26 @@ class CartTest {
         long cart = createCart();
         putItem(1, cart, a, 0, 400);
     }
+
+    @Test
+    void current_cart_is_the_callers_cart_that_has_items() throws Exception {
+        long dish = createItem("TEST-Dish A", "10.00");
+        long withItems = createCart();
+        putItem(1, withItems, dish, 2, 200);
+        createCart();                                    // a newer, empty cart must not hide it
+
+        mvc.perform(get("/api/carts/current").with(TestAuth.tenant(1)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.cartId").value(withItems))
+                .andExpect(jsonPath("$.total").value(20.0));
+    }
+
+    @Test
+    void another_user_has_no_current_cart() throws Exception {
+        long dish = createItem("TEST-Dish A", "10.00");
+        putItem(1, createCart(), dish, 1, 200);
+
+        mvc.perform(get("/api/carts/current").with(TestAuth.otherCustomer(1)))
+                .andExpect(status().isNotFound());
+    }
 }

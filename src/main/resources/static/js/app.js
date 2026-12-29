@@ -1,7 +1,7 @@
 import { api, claims, setToken, clearToken, onUnauthorized } from './api.js';
 import { el, toast } from './ui.js';
 import { loadMenu } from './menu.js';
-import { loadCart } from './cart.js';
+import { loadCart, cartCount } from './cart.js';
 import { loadOrders } from './orders.js';
 import { loadDishes } from './admin.js';
 
@@ -36,12 +36,22 @@ async function render() {
   if (!claims()) return;                         // the session ended while the details were loading
   if (!TABS[c.role].some(([id]) => id === current)) current = home(c.role);
   $('nav').replaceChildren(...TABS[c.role].map(([id, label]) =>
-    el('button', { class: id === current ? 'active' : '', onclick: () => { current = id; render(); } }, label)));
+    el('button', { id: 'tab-' + id, class: id === current ? 'active' : '', onclick: () => { current = id; render(); } }, label)));
+  updateCartLabel(c);
   const box = $('content');
   box.replaceChildren();
   box.dataset.view = current;
   VIEWS[current](box, c.role === 'RESTAURANT_ADMIN', me);
 }
+
+// Shows how many dishes are waiting in the cart on the Cart tab
+async function updateCartLabel(c = claims()) {
+  if (!c || c.role !== 'CUSTOMER') return;
+  const n = await cartCount();
+  const tab = $('tab-cart');
+  if (tab) tab.textContent = n > 0 ? `Cart (${n})` : 'Cart';
+}
+document.addEventListener('cartchanged', () => updateCartLabel());
 
 /* ---------- log in and register ---------- */
 async function login(slug, email, password) {
@@ -49,7 +59,12 @@ async function login(slug, email, password) {
   if (!r.ok) return toast(r.status === 429 ? 'Too many attempts. Wait a minute and try again.'
                                            : 'Login failed. Check the restaurant, email and password.', 'bad');
   setToken(r.data.token);
-  current = home(claims().role);
+  const role = claims().role;
+  current = home(role);
+  if (role === 'CUSTOMER') {                     // a cart left from an earlier visit is shown straight away
+    const n = await cartCount();
+    if (n > 0) { current = 'cart'; toast(`Welcome back. You have ${n} item${n === 1 ? '' : 's'} in your cart.`); }
+  }
   render();
 }
 const registerError = status => ({
@@ -100,5 +115,11 @@ onUnauthorized(() => { clearToken(); render(); toast('Your session expired. Plea
 // A restaurant link such as /?r=bistro-five fills in the restaurant for the visitor
 const slug = new URLSearchParams(location.search).get('r');
 if (slug) { $('loginForm').elements.slug.value = slug; $('customerForm').elements.slug.value = slug; }
+
+// When you come back to this tab, show the latest data (another window may have changed it).
+// The dish editor is left alone so that unsaved edits are not wiped.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && claims() && current !== 'dishes') render();
+});
 
 render();

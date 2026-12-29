@@ -78,4 +78,12 @@ public class CartController {
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
         return new CartView(cartId, lines, total);
     }
+
+    @GetMapping("/current")
+    public CartView current(@AuthenticationPrincipal Jwt jwt) {
+        CurrentUser user = CurrentUser.from(jwt);
+        Long cartId = repo.findLatestCartId(user.tenantId(), user.id())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "No cart"));
+        return view(user.tenantId(), cartId);
+    }
 }
