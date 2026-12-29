@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Restaurant SaaS test console</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --line: #8885; --soft: #8881; --accent: #0f766e; --bad: #b42318; --ok: #137333;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 15px; line-height: 1.45;
+  }
+  body { margin: 0 auto; padding: 16px; max-width: 980px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 14px 0 6px; }
+  section { border: 1px solid var(--line); border-radius: 6px; padding: 4px 14px 14px; margin: 14px 0; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  input, button { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: inherit; }
+  button { cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { border-bottom: 1px solid var(--line); padding: 6px 4px; text-align: left; vertical-align: middle; }
+  .muted { opacity: .7; } .bad { color: var(--bad); } .ok { color: var(--ok); }
+  pre { max-height: 240px; overflow: auto; background: var(--soft); padding: 10px; border-radius: 4px; font-size: 12px; white-space: pre-wrap; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>Restaurant SaaS test console</h1>
+<div class="row"><span id="who" class="muted">Not logged in</span><button id="logoutBtn" hidden>Log out</button></div>
+<p id="msg" class="muted"></p>
+
+<!-- Shown when logged out -->
+<section id="authSec">
+  <h2>Log in</h2>
+  <div class="row">
+    <input id="lSlug" placeholder="restaurant slug"><input id="lEmail" placeholder="email">
+    <input id="lPass" type="password" placeholder="password"><button id="loginBtn" class="primary">Log in</button>
+  </div>
+  <h2>Register a restaurant (you become its admin)</h2>
+  <div class="row">
+    <input id="rName" placeholder="restaurant name"><input id="rEmail" placeholder="admin email">
+    <input id="rPass" type="password" placeholder="password, 8+ characters"><button id="regRestBtn">Register and log in</button>
+  </div>
+  <h2>Register as a customer</h2>
+  <div class="row">
+    <input id="cSlug" placeholder="restaurant slug"><input id="cEmail" placeholder="email">
+    <input id="cPass" type="password" placeholder="password, 8+ characters"><button id="regCustBtn">Register and log in</button>
+  </div>
+</section>
+
+<!-- Shown when logged in -->
+<div id="appSec" hidden>
+  <section>
+    <h2>Menu</h2>
+    <table><tbody id="menu"></tbody></table>
+    <div id="adminTools" class="row" hidden>
+      <strong>Add a dish:</strong>
+      <input id="mName" placeholder="name"><input id="mDesc" placeholder="description">
+      <input id="mPrice" type="number" step="0.01" min="0" placeholder="price"><button id="addItemBtn">Create dish</button>
+    </div>
+  </section>
+  <section>
+    <h2>My cart</h2>
+    <div id="cart"></div>
+  </section>
+  <section>
+    <h2>Orders</h2>
+    <table><tbody id="orders"></tbody></table>
+    <div id="orderDetail"></div>
+  </section>
+</div>
+
+<section>
+  <h2>Last API call</h2>
+  <pre id="log">Nothing yet</pre>
+</section>
+
+<script>
+const $ = id => document.getElementById(id);
+// Escape text before putting it into HTML, so names typed by users can never run as code
+const esc = s => String(s ?? '').replace(/[&<>"']/g,
+  c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const state = {
+  token: sessionStorage.getItem('token'),
+  cartId: sessionStorage.getItem('cartId'),
+  cart: null,
+};
+
+// Reads the token payload for DISPLAY only. The server is what verifies the signature.
+function claims() {
+  if (!state.token) return null;
+  try {
+    const p = JSON.parse(atob(state.token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+    return p.exp * 1000 > Date.now() ? p : null;
+  } catch { return null; }
+}
+
+function msg(text, bad) { $('msg').textContent = text; $('msg').className = bad ? 'bad' : 'ok'; }
+
+// One helper for every call: adds the token, parses the JSON, shows the call in the log box
+async function api(method, path, body) {
+  const headers = { 'Content-Type': 'application/json' };
+  // Never send a token to the auth endpoints: an expired one would be rejected before login runs
+  if (state.token && !path.startsWith('/api/auth/')) headers.Authorization = 'Bearer ' + state.token;
+  const res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  $('log').textContent = `${method} ${path}\n${body ? JSON.stringify(body) + '\n' : ''}=> ${res.status}\n` +
+    (data ? JSON.stringify(data, null, 2) : '(no body)');
+  if (res.status === 401 && state.token && !path.startsWith('/api/auth/')) logout('Session expired, please log in again', true);
+  return { ok: res.ok, status: res.status, data };
+}
+
+/* ---------- login and registration ---------- */
+async function login(slug, email, password) {
+  const r = await api('POST', '/api/auth/login', { tenantSlug: slug, email, password });
+  if (!r.ok) return msg(`Login failed (${r.status}). Check the restaurant slug, email and password.`, true);
+  state.token = r.data.token;
+  sessionStorage.setItem('token', state.token);
+  msg('Logged in');
+  render();
+}
+async function registerRestaurant() {
+  const email = $('rEmail').value.trim(), password = $('rPass').value;
+  const r = await api('POST', '/api/auth/register-restaurant', { restaurantName: $('rName').value, email, password });
+  if (!r.ok) return msg(`Registration failed (${r.status}).`, true);
+  await login(r.data.tenantSlug, email, password);
+}
+async function registerCustomer() {
+  const slug = $('cSlug').value.trim(), email = $('cEmail').value.trim(), password = $('cPass').value;
+  const r = await api('POST', '/api/auth/register-customer', { tenantSlug: slug, email, password });
+  if (!r.ok) return msg(`Registration failed (${r.status}).`, true);
+  await login(slug, email, password);
+}
+function logout(text, bad) {
+  state.token = null; state.cartId = null; state.cart = null;
+  sessionStorage.clear();
+  render();
+  msg(text || 'Logged out', bad);
+}
+
+/* ---------- menu ---------- */
+async function loadMenu() {
+  const admin = claims()?.role === 'RESTAURANT_ADMIN';
+  const r = await api('GET', '/api/menu' + (admin ? '?includeUnavailable=true' : ''));
+  if (!r.ok) return;
+  $('menu').innerHTML = r.data.map(m => `<tr>
+      <td><strong>${esc(m.name)}</strong><br><span class="muted">${esc(m.description)}</span></td>
+      <td>${esc(m.price)}</td>
+      <td>${m.available ? '' : '<span class="bad">unavailable</span>'}</td>
+      <td>${m.available ? `<button data-add="${esc(m.id)}">Add to cart</button>` : ''}
+        ${admin ? `<button data-stock="${esc(m.id)}">Set stock</button>` +
+          (m.available ? `<button data-del="${esc(m.id)}">Delete</button>` : `<button data-restore="${esc(m.id)}">Restore</button>`) : ''}</td>
+    </tr>`).join('') || '<tr><td class="muted">The menu is empty.</td></tr>';
+}
+async function createItem() {
+  const r = await api('POST', '/api/menu', { name: $('mName').value, description: $('mDesc').value, price: Number($('mPrice').value) });
+  if (r.ok) { ['mName', 'mDesc', 'mPrice'].forEach(i => $(i).value = ''); loadMenu(); }
+  else msg(`Could not create the dish (${r.status}). Name and a price of 0 or more are required.`, true);
+}
+
+/* ---------- cart ---------- */
+async function loadCart() {
+  if (!state.cartId) { state.cart = null; return renderCart(); }
+  const r = await api('GET', `/api/carts/${state.cartId}`);
+  if (r.ok) state.cart = r.data;
+  else { state.cartId = null; state.cart = null; sessionStorage.removeItem('cartId'); }
+  renderCart();
+}
+async function addToCart(itemId) {
+  if (!state.cartId) {
+    const c = await api('POST', '/api/carts');
+    if (!c.ok) return msg(`Could not create a cart (${c.status}).`, true);
+    state.cartId = c.data.cartId;
+    sessionStorage.setItem('cartId', state.cartId);
+  }
+  const existing = state.cart?.lines.find(l => String(l.menuItemId) === String(itemId));
+  const r = await api('PUT', `/api/carts/${state.cartId}/items/${itemId}`, { quantity: (existing?.quantity || 0) + 1 });
+  if (r.ok) { state.cart = r.data; renderCart(); msg('Added to cart'); }
+  else msg(`Could not add the item (${r.status}). It may be unavailable.`, true);
+}
+async function removeFromCart(itemId) {
+  const r = await api('DELETE', `/api/carts/${state.cartId}/items/${itemId}`);
+  if (r.ok) { state.cart = r.data; renderCart(); }
+}
+function renderCart() {
+  const c = state.cart;
+  if (!c || !c.lines.length) { $('cart').innerHTML = '<span class="muted">Your cart is empty. Add a dish from the menu.</span>'; return; }
+  $('cart').innerHTML = '<table><tbody>' + c.lines.map(l => `<tr>
+      <td>${esc(l.name)} ${l.available ? '' : '<span class="bad">(no longer available)</span>'}</td>
+      <td>${esc(l.quantity)} x ${esc(l.price)}</td><td>${esc(l.lineTotal)}</td>
+      <td><button data-remove="${esc(l.menuItemId)}">Remove</button></td></tr>`).join('') +
+    `</tbody></table><p><strong>Total: ${esc(c.total)}</strong> <button id="checkoutBtn" class="primary">Check out</button></p>`;
+}
+async function checkout() {
+  const r = await api('POST', `/api/carts/${state.cartId}/checkout`);
+  if (!r.ok) return msg(`Checkout failed (${r.status}): ${r.data?.message || 'see the API call below'}`, true);
+  state.cartId = null; state.cart = null; sessionStorage.removeItem('cartId');
+  renderCart(); loadOrders();
+  msg(`Order #${r.data.orderId} created and waiting for payment (payment comes in a later phase).`);
+}
+
+/* ---------- orders ---------- */
+async function loadOrders() {
+  const r = await api('GET', '/api/orders');
+  if (!r.ok) return;
+  $('orders').innerHTML = r.data.map(o => `<tr><td>#${esc(o.orderId)}</td><td>${esc(o.status)}</td><td>${esc(o.total)}</td>
+      <td><button data-view="${esc(o.orderId)}">View</button>
+      ${o.status === 'PENDING' ? `<button data-pay="${esc(o.orderId)}" class="primary">Pay now</button>
+        <button data-fakehook="${esc(o.orderId)}">Pay by webhook (fake)</button>
+        <button data-cancel="${esc(o.orderId)}">Cancel</button>` : ''}
+      ${o.status === 'PAID' ? `<button data-receipt="${esc(o.orderId)}">Receipt</button>` : ''}</td></tr>`).join('')
+    || '<tr><td class="muted">No orders yet.</td></tr>';
+}
+async function viewOrder(id) {
+  const r = await api('GET', `/api/orders/${id}`);
+  if (!r.ok) return;
+  $('orderDetail').innerHTML = `<h2>Order #${esc(r.data.orderId)}: ${esc(r.data.status)}</h2><table><tbody>` +
+    r.data.lines.map(l => `<tr><td>${esc(l.name)}</td><td>${esc(l.quantity)} x ${esc(l.unitPrice)}</td></tr>`).join('') +
+    `</tbody></table><p><strong>Total: ${esc(r.data.total)}</strong></p>`;
+}
+async function cancelOrder(id) {
+  const r = await api('POST', `/api/orders/${id}/cancel`);
+  msg(r.ok ? `Order #${id} cancelled and its stock returned.` : `Could not cancel (${r.status}).`, !r.ok);
+  loadOrders(); if (r.ok) viewOrder(id);
+}
+
+/* ---------- payment ---------- */
+async function payNow(orderId) {
+  const s = await api('POST', `/api/orders/${orderId}/payments`);
+  if (!s.ok) return msg(`Could not start the payment (${s.status}).`, true);
+  const p = s.data;
+  if (p.provider === 'FAKE') {                       // learning mode: pretend the customer paid
+    const f = await api('POST', `/api/dev/fake-checkout/${p.providerOrderId}`);
+    if (f.ok) await confirmPayment(p.paymentId, f.data.providerPaymentId, f.data.signature);
+    return;
+  }
+
+  await loadCheckoutScript();                        // real Razorpay payment window
+  new Razorpay({
+    key: p.publicKey, amount: p.amountMinor, currency: p.currency, order_id: p.providerOrderId,
+    name: 'Restaurant SaaS', description: 'Order #' + orderId,
+    handler: resp => confirmPayment(p.paymentId, resp.razorpay_payment_id, resp.razorpay_signature),
+    modal: { ondismiss: () => msg('Payment window closed. You can press Pay now again.') },
+  }).open();
+}
+
+async function payByWebhook(orderId) {
+  const s = await api('POST', `/api/orders/${orderId}/payments`);
+  if (!s.ok) return msg(`Could not start the payment (${s.status}).`, true);
+  if (s.data.provider !== 'FAKE') return msg('This button works in fake mode only.', true);
+  const w = await api('POST', `/api/dev/fake-webhook/${s.data.providerOrderId}`);
+  msg(w.ok ? 'Webhook delivered by the fake gateway. The order should now be PAID.' : `Webhook failed (${w.status})`, !w.ok);
+  loadOrders();
+  
+}
+function loadCheckoutScript() {
+  if (window.Razorpay) return Promise.resolve();
+  return new Promise((ok, fail) => {
+    const s = document.createElement('script');
+    s.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    s.onload = ok;
+    s.onerror = () => fail(new Error('Could not load the checkout script'));
+    document.head.appendChild(s);
+  });
+}
+async function confirmPayment(paymentId, providerPaymentId, signature) {
+  const r = await api('POST', `/api/payments/${paymentId}/confirm`, { providerPaymentId, signature });
+  msg(r.ok ? `Payment ${r.data.status}` : `Confirmation failed (${r.status})`, !r.ok || r.data.status !== 'CAPTURED');
+  loadOrders();
+}
+async function openReceipt(orderId) {
+  const w = window.open('', '_blank');               // opened first, so the browser does not block it
+  const res = await fetch(`/api/orders/${orderId}/receipt`, { headers: { Authorization: 'Bearer ' + state.token } });
+  if (!res.ok) { w.close(); return msg(`No receipt available (${res.status}).`, true); }
+  w.location = URL.createObjectURL(await res.blob());
+}
+/* ---------- screen ---------- */
+function render() {
+  const c = claims();
+  if (!c) { state.token = null; sessionStorage.removeItem('token'); }
+  $('authSec').hidden = !!c; $('appSec').hidden = !c; $('logoutBtn').hidden = !c;
+  $('who').textContent = c ? `${c.email}, ${c.role}, restaurant #${c.tenantId}` : 'Not logged in';
+  $('adminTools').hidden = !(c && c.role === 'RESTAURANT_ADMIN');
+  if (c) { loadMenu(); loadCart(); loadOrders(); }
+}
+
+// Buttons are created dynamically, so one listener per table reads the data-* attribute of the clicked button
+$('menu').addEventListener('click', async e => {
+  const d = e.target.dataset;
+  if (d.add) addToCart(d.add);
+  if (d.del) { await api('DELETE', `/api/menu/${d.del}`); loadMenu(); }
+  if (d.restore) { await api('POST', `/api/menu/${d.restore}/restore`); loadMenu(); }
+  if (d.stock) {
+    const q = prompt('Stock quantity for this dish?');
+    if (q !== null && q.trim() !== '') {
+      const r = await api('PUT', `/api/inventory/${d.stock}`, { quantity: Number(q) });
+      msg(r.ok ? 'Stock saved' : `Could not save the stock (${r.status})`, !r.ok);
+    }
+  }
+});
+$('cart').addEventListener('click', e => {
+  if (e.target.dataset.remove) removeFromCart(e.target.dataset.remove);
+  if (e.target.id === 'checkoutBtn') checkout();
+});
+$('orders').addEventListener('click', e => {
+  const d = e.target.dataset;
+  if (d.view) viewOrder(d.view);
+  if (d.cancel) cancelOrder(d.cancel);
+  if (d.pay) payNow(d.pay);
+  if (d.fakehook) payByWebhook(d.fakehook);
+  if (d.receipt) openReceipt(d.receipt);
+});
+$('loginBtn').onclick = () => login($('lSlug').value.trim(), $('lEmail').value.trim(), $('lPass').value);
+$('regRestBtn').onclick = registerRestaurant;
+$('regCustBtn').onclick = registerCustomer;
+$('addItemBtn').onclick = createItem;
+$('logoutBtn').onclick = () => logout();
+
+render();
+</script>
+</body>
+</html>

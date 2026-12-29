@@ -58,4 +58,11 @@ public class AuthRepository {
             .query(LoginUser.class)
             .optional();
     }
+
+    public Optional<TenantInfo> findTenant(Long tenantId) {
+    return jdbc.sql("SELECT name, slug FROM tenants WHERE id = :id")
+            .param("id", tenantId)
+            .query(TenantInfo.class)
+            .optional();
+    }
 }

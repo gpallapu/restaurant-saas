@@ -22,11 +22,11 @@ public class SecurityConfig {
             .csrf(csrf -> csrf.disable())                       // token API, no cookies
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth
-                .requestMatchers("/", "/index.html", "/favicon.ico", "/error", "/api/auth/**", "/api/webhooks/**",
-        "/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**").permitAll()
+                .requestMatchers("/", "/index.html", "/console.html", "/favicon.ico", "/css/**", "/js/**", "/error",
+                        "/api/auth/**", "/api/webhooks/**", "/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**").permitAll()
+                .requestMatchers(HttpMethod.POST, "/api/payments/*/refund").hasRole("RESTAURANT_ADMIN")
                 .requestMatchers(HttpMethod.GET, "/api/menu", "/api/menu/**").authenticated()
-                .requestMatchers("/api/menu/**", "/api/inventory/**").hasRole("RESTAURANT_ADMIN")
-               .requestMatchers(HttpMethod.POST, "/api/payments/*/refund").hasRole("RESTAURANT_ADMIN")
+                .requestMatchers("/api/menu/**", "/api/inventory", "/api/inventory/**").hasRole("RESTAURANT_ADMIN")
                 .anyRequest().authenticated())
             .oauth2ResourceServer(oauth -> oauth.jwt(jwt ->
                     jwt.jwtAuthenticationConverter(jwtAuthenticationConverter())))

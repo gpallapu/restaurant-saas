@@ -3,6 +3,7 @@ package com.restaurantsaas.restaurant_saas.inventory;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import java.util.Optional;
+import java.util.List;
 
 @Repository
 public class InventoryRepository {
@@ -66,5 +67,13 @@ public class InventoryRepository {
             .param("itemId", itemId)
             .param("quantity", quantity)
             .update();
+    }
+
+
+    public List<StockLine> findAll(Long tenantId) {
+    return jdbc.sql("SELECT menu_item_id, quantity FROM inventory WHERE tenant_id = :tenantId ORDER BY menu_item_id")
+            .param("tenantId", tenantId)
+            .query(StockLine.class)
+            .list();
     }
 }

@@ -7,6 +7,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import java.util.Map;
+import java.util.List;
+
 
 @RestController
 
@@ -46,5 +48,10 @@ public class InventoryController {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Not enough stock");
         }
         return Map.of("menuItemId", itemId, "reserved", req.quantity());
+    }
+
+    @GetMapping
+    public List<StockLine> list() {
+        return repo.findAll(TenantContext.get());
     }
 }
